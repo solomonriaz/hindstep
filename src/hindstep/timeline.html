@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hindstep</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --ink2: #666666; --line: #e3e3e0;
+  --run: #257de0; --fork: #f47230; --bad: #c62f30;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --line: #2e2e2e;
+    --run: #338ced; --fork: #e76624; --bad: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px 24px 40px; background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, sans-serif; }
+main { max-width: 1180px; margin: auto; }
+header { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; margin-bottom: 14px; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; }
+.muted { color: var(--ink2); }
+.controls { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 14px; }
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.panel + .panel { margin-top: 14px; }
+canvas { display: block; width: 100%; cursor: crosshair; touch-action: pan-y; }
+canvas:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+.legend { display: flex; gap: 16px; margin-bottom: 6px; color: var(--ink2); }
+.legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 0; }
+dt { color: var(--ink2); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+code, pre { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+button, select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+.cmd { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.cmd code { flex: 1; overflow-wrap: anywhere; }
+.spikes { display: flex; flex-wrap: wrap; gap: 6px; }
+.spikes button::before { content: "▲ "; color: var(--bad); }
+.ids { max-height: 90px; overflow: auto; overflow-wrap: anywhere; font-size: 12px; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+td, th { text-align: right; padding: 2px 8px; border-bottom: 1px solid var(--line); font-weight: 400; }
+th { color: var(--ink2); } .scroll { max-height: 260px; overflow: auto; margin-top: 8px; }
+</style>
+<main>
+  <header>
+    <h1 id="title"></h1><span class="muted" id="sub"></span>
+    <span class="controls">
+      <label id="forkbox" hidden>Fork <select id="fork"></select></label>
+      <label><input type="checkbox" id="log"> Log scale</label>
+      <button id="reset" hidden>Show all steps</button>
+    </span>
+  </header>
+  <div class="layout">
+    <div>
+      <section class="panel"><h2>Loss</h2><div class="legend" id="legend"></div>
+        <canvas id="loss" height="300" tabindex="0" aria-label="Loss by step. Use the arrow keys to move between steps."></canvas>
+        <div class="muted" style="margin-top:6px">Click a step to inspect it. Drag to zoom in.</div></section>
+      <section class="panel"><h2>Gradient norm</h2><canvas id="grad" height="120" aria-label="Gradient norm by step"></canvas></section>
+      <section class="panel"><details><summary>Values around the selected step</summary>
+        <div class="scroll"><table id="table"></table></div></details></section>
+    </div>
+    <aside>
+      <section class="panel"><h2 id="picked"></h2><dl id="facts"></dl><div class="ids muted" id="ids"></div><div id="cmds"></div></section>
+      <section class="panel" id="whybox" hidden><h2>Cause</h2><pre id="why"></pre></section>
+      <section class="panel" id="spikebox" hidden><h2>Unusual losses</h2><div class="spikes" id="spikes"></div></section>
+    </aside>
+  </div>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const num = v => v === null || v === undefined ? NaN : Number(v === "inf" ? Infinity : v === "-inf" ? -Infinity : v);
+const loss = D.loss.map(num), grad = D.grad_norm.map(num);
+const fmt = v => Number.isFinite(v) ? (v === 0 ? "0" : Math.abs(v) >= 1e5 || Math.abs(v) < 1e-3 ? v.toExponential(2) : String(+v.toPrecision(4))) : Number.isNaN(v) ? "NaN" : "∞";
+const index = new Map(D.step.map((s, i) => [s, i]));
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const initial = D.why.length ? D.why[0].step : D.spikes.length ? D.spikes[0] : D.step[D.step.length - 1];
+let picked = index.get(initial) ?? 0, hover = null, view = [0, D.step.length - 1], drag = null, fork = null;
+
+$("title").textContent = D.script;
+$("sub").textContent = `run ${D.run}, ${D.step.length} steps, torch ${D.torch}`;
+document.title = `${D.script} · hindstep`;
+if (D.forks.length) {
+  $("forkbox").hidden = false;
+  $("fork").append(new Option("none", ""), ...D.forks.map((f, i) => new Option(`${f.name}: ${f.change} from ${f.at}`, i)));
+  $("fork").value = "0";
+  fork = D.forks[0];
+  $("fork").onchange = e => { fork = e.target.value === "" ? null : D.forks[e.target.value]; draw(); };
+}
+if (D.spikes.length) {
+  $("spikebox").hidden = false;
+  for (const s of D.spikes.slice(0, 40)) {
+    const b = document.createElement("button");
+    b.textContent = s; b.onclick = () => pick(index.get(s)); $("spikes").append(b);
+  }
+}
+$("log").onchange = () => draw();
+$("reset").onclick = () => { view = [0, D.step.length - 1]; draw(); };
+
+function forkLoss() {
+  const out = new Array(loss.length).fill(undefined);
+  if (fork) for (const r of fork.rows) out[index.get(r.step)] = num(r.loss);
+  return out;
+}
+
+function plot(canvas, series, marks) {
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = +canvas.getAttribute("height");
+  canvas.style.height = h + "px"; canvas.width = w * ratio; canvas.height = h * ratio;
+  const g = canvas.getContext("2d"); g.scale(ratio, ratio);
+  const L = 52, R = 10, T = 12, B = 22, [a, b] = view, log = $("log").checked;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series) for (let i = a; i <= b; i++) {
+    const v = s.data[i];
+    if (Number.isFinite(v) && (!log || v > 0)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  }
+  if (lo > hi) { lo = 0; hi = 1; }
+  if (!log) lo = Math.min(lo, 0);
+  const t = v => log ? Math.log10(v) : v;
+  let t0 = t(lo), t1 = t(hi); if (t1 - t0 < 1e-12) t1 = t0 + 1; t1 += (t1 - t0) * 0.05;
+  const X = i => L + (w - L - R) * (b === a ? 0.5 : (i - a) / (b - a));
+  const Y = v => T + (h - T - B) * (1 - (t(v) - t0) / (t1 - t0));
+  g.font = "11px system-ui"; g.fillStyle = css("--ink2"); g.strokeStyle = css("--line"); g.lineWidth = 1;
+  g.textAlign = "right"; g.textBaseline = "middle";
+  const rows = h > 200 ? 4 : 2;
+  for (let k = 0; k <= rows; k++) {
+    const v = t0 + (t1 - t0) * k / rows, y = T + (h - T - B) * (1 - k / rows);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+    g.fillText(fmt(+(log ? 10 ** v : v).toPrecision(2)), L - 8, y);
+  }
+  g.textBaseline = "top";
+  const ticks = Math.min(b - a, w > 500 ? 6 : 3);
+  for (let k = 0; k <= ticks; k++) {
+    const i = ticks ? Math.round(a + (b - a) * k / ticks) : a;
+    g.textAlign = k === 0 ? "left" : k === ticks ? "right" : "center"; g.fillText(D.step[i], X(i), h - B + 7);
+  }
+  const line = (i, color, dash) => {
+    if (i < a || i > b) return;
+    g.strokeStyle = color; g.setLineDash(dash); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(i), T); g.lineTo(X(i), h - B); g.stroke(); g.setLineDash([]);
+  };
+  line(picked, css("--ink"), []); if (hover !== null) line(hover, css("--ink2"), [3, 3]);
+  const per = Math.max(1, Math.floor((b - a) / (w - L - R)));
+  for (const s of series) {
+    g.strokeStyle = css(s.color); g.lineWidth = per > 1 ? 1 : 2; g.lineJoin = "round"; g.beginPath();
+    let pen = false;
+    for (let i = a; i <= b; i += per) {
+      let low = Infinity, high = -Infinity; // one column of pixels may cover many steps
+      for (let j = i; j < i + per && j <= b; j++) {
+        const v = s.data[j];
+        if (Number.isFinite(v) && (!log || v > 0)) { low = Math.min(low, v); high = Math.max(high, v); }
+      }
+      if (low > high) { pen = false; continue; }
+      pen ? g.lineTo(X(i), Y(high)) : g.moveTo(X(i), Y(high)); pen = true;
+      if (per > 1) g.lineTo(X(i), Y(low));
+    }
+    g.stroke();
+  }
+  if (marks) for (const s of D.spikes) {
+    const i = index.get(s); if (i < a || i > b) continue;
+    const v = series[0].data[i], y = Number.isFinite(v) ? Math.min(Y(v) + 6, h - B - 10) : T;
+    g.fillStyle = css("--bad"); g.beginPath();
+    g.moveTo(X(i), y); g.lineTo(X(i) - 5, y + 9); g.lineTo(X(i) + 5, y + 9); g.fill();
+  }
+  if (drag && drag.to !== null) {
+    g.fillStyle = css("--run"); g.globalAlpha = 0.14;
+    g.fillRect(Math.min(X(drag.from), X(drag.to)), T, Math.abs(X(drag.to) - X(drag.from)), h - T - B); g.globalAlpha = 1;
+  }
+}
+
+function legend(other) {
+  const box = $("legend"), at = hover ?? picked; box.replaceChildren();
+  const add = (color, text) => {
+    const s = document.createElement("span"), i = document.createElement("i");
+    i.style.background = `var(${color})`; s.append(i, text); box.append(s);
+  };
+  add("--run", `recorded ${fmt(loss[at])}`);
+  if (fork) add("--fork", `fork (${fork.change}) ${other[at] === undefined ? "" : fmt(other[at])}`);
+  const s = document.createElement("span"); s.textContent = `step ${D.step[at]}`; box.append(s);
+}
+
+function draw() {
+  const other = forkLoss(), series = [{ data: loss, color: "--run" }];
+  if (fork) series.push({ data: other, color: "--fork" });
+  plot($("loss"), series, true);
+  plot($("grad"), [{ data: grad, color: "--run" }], false);
+  legend(other);
+  $("reset").hidden = view[0] === 0 && view[1] === D.step.length - 1;
+}
+
+function command(text) {
+  const row = document.createElement("div"), code = document.createElement("code"), b = document.createElement("button");
+  row.className = "cmd"; code.textContent = text; b.textContent = "Copy";
+  b.onclick = async () => { await navigator.clipboard.writeText(text); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); };
+  row.append(code, b); return row;
+}
+
+function pick(i) {
+  picked = Math.max(0, Math.min(D.step.length - 1, i));
+  const s = D.step[picked];
+  $("picked").textContent = `Step ${s}`;
+  const start = D.checkpoints.filter(c => c <= s).pop();
+  const facts = [["Loss", fmt(loss[picked])], ["Gradient norm", fmt(grad[picked])], ["Learning rate", fmt(num(D.lr[picked]))],
+    ["Replay starts at", start ?? "-"]];
+  $("facts").replaceChildren(...facts.flatMap(([k, v]) => {
+    const a = document.createElement("dt"), b = document.createElement("dd"); a.textContent = k; b.textContent = v; return [a, b];
+  }));
+  const ids = D.ids && D.ids[picked];
+  $("ids").textContent = ids ? `Dataset indices: ${ids.join(", ")}` : "";
+  const run = ` --run ${D.run}`;
+  $("cmds").replaceChildren(command(`hindstep why ${s}${run}`), command(`hindstep at ${s} --pdb${run}`), command(`hindstep fork ${s} --lr-scale 0.5${run}`));
+  const report = D.why.find(r => r.step === s);
+  $("whybox").hidden = !report; if (report) $("why").textContent = report.text;
+  const table = $("table"), head = table.createTHead(); table.replaceChildren(head);
+  const line = (cells, tag, to) => { const r = document.createElement("tr"); for (const c of cells) { const e = document.createElement(tag); e.textContent = c; r.append(e); } to.append(r); };
+  head.replaceChildren(); line(["step", "loss", "gradient norm", "learning rate"], "th", head);
+  const body = table.createTBody();
+  for (let j = Math.max(0, picked - 25); j <= Math.min(D.step.length - 1, picked + 25); j++)
+    line([D.step[j], fmt(loss[j]), fmt(grad[j]), fmt(num(D.lr[j]))], "td", body);
+  draw();
+}
+
+for (const canvas of [$("loss"), $("grad")]) {
+  const at = e => {
+    const r = canvas.getBoundingClientRect(), f = (e.clientX - r.left - 52) / (r.width - 62);
+    return Math.round(view[0] + Math.max(0, Math.min(1, f)) * (view[1] - view[0]));
+  };
+  canvas.onpointerdown = e => { drag = { from: at(e), x: e.clientX, to: null }; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = e => { hover = at(e); if (drag && Math.abs(e.clientX - drag.x) > 5) drag.to = hover; draw(); };
+  canvas.onpointerleave = () => { hover = null; draw(); };
+  canvas.onpointercancel = () => { drag = null; draw(); };
+  canvas.onpointerup = e => {
+    const d = drag; drag = null;
+    if (d && d.to !== null && Math.abs(d.to - d.from) >= 3) { view = [Math.min(d.from, d.to), Math.max(d.from, d.to)]; draw(); }
+    else pick(at(e));
+  };
+}
+$("loss").onkeydown = e => {
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!by) return;
+  e.preventDefault(); pick(picked + by * (e.shiftKey ? 10 : 1));
+};
+addEventListener("resize", draw);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+pick(picked);
+</script>
+</html>

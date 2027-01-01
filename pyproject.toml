@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hindstep"
+version = "0.1.0"
+description = "A time-travel debugger for PyTorch training runs"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["torch>=2.4", "numpy"]
+keywords = ["pytorch", "debugging", "training", "record-replay", "determinism"]
+
+[project.scripts]
+hindstep = "hindstep.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hindstep"]
+
+[tool.ruff]
+line-length = 100
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,30 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10", torch: "torch==2.4.*", numpy: "numpy<2.3" }
+          - { os: ubuntu-latest, python: "3.13", torch: "torch", numpy: "numpy" }
+          - { os: macos-latest, python: "3.13", torch: "torch", numpy: "numpy" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: pip install "${{ matrix.torch }}" --index-url https://download.pytorch.org/whl/cpu
+      - if: runner.os == 'macOS'
+        run: pip install "${{ matrix.torch }}"
+      - run: pip install "${{ matrix.numpy }}" pytest ruff .
+      - run: ruff check .
+      - run: ruff format --check src tests benchmarks
+      - run: pytest
