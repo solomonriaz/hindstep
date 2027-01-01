@@ -57,6 +57,19 @@ def test_replay_on_gpu(record, optimizer):
     assert check(run)["states"] == 5
 
 
+@pytest.mark.skipif(GPU is None or "CI" in os.environ, reason="needs a real GPU")
+def test_logged_gpu_tensors_can_change_in_place(record):
+    run = record(f"""
+    net = nn.Linear(8, 1).to("{GPU}")
+    count = torch.zeros((), device="{GPU}")
+    for x, y in hindstep.steps(load(data()), model=net):
+        count += 1
+        net(x.to("{GPU}")).sum().backward()
+        hindstep.log(count=count)
+    """)
+    assert [run.ends[t]["metrics"]["count"] for t in range(40)] == list(range(1, 41))
+
+
 def test_gradient_accumulation_enumerate_and_all_rngs(record):
     run = record("""
     model = nn.Linear(8, 1)

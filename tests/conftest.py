@@ -45,7 +45,7 @@ def record(tmp_path, monkeypatch):
         except Exception as e:
             if expect is None or not isinstance(e, expect):
                 raise
-        session._recorder.finish_step()
+        session._recorder.close()
         assert os.getcwd() == str(tmp_path)
         return Run(find_run(None), **open_kw)
 

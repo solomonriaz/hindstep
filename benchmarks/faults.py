@@ -72,7 +72,7 @@ def trial(job):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             runpy.run_path(str(Path(tmp) / "train.py"), run_name="__main__")
-        session._recorder.finish_step()
+        session._recorder.close()
         culprit = int(out.getvalue())
         report = investigate(Run(find_run(None)), ask)
         os.chdir("/")

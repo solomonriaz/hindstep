@@ -43,11 +43,18 @@ def _without(run: Run, step: int, batch, drop: set[int]):
     raise RunError(f"found no batch near step {step} to take replacement examples from")
 
 
-def fork(run: Run, at: int, steps: int | None, change: Change, show_output: bool = False) -> dict:
+def fork(
+    run: Run,
+    at: int,
+    steps: int | None,
+    change: Change,
+    show_output: bool = False,
+    tolerance: float = 0.0,
+) -> dict:
     segment = run.segment(at)
     last = run.segment_steps(segment)[-1]
     stop = last + 1 if steps is None else min(at + steps, last + 1)
-    replayer = Replayer(run, segment, show_output)
+    replayer = Replayer(run, segment, show_output, tolerance)
 
     def program(r: Replayer) -> Generator:
         state = yield from forward(r, run.checkpoint_before(at), at)

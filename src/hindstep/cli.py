@@ -68,7 +68,7 @@ def cmd_why(args) -> None:
             raise RunError("no unusual losses in this run; name a step to look at it anyway")
         step = spikes[0]
     started = time.perf_counter()
-    report = investigate(run, step, args.window, args.show_output)
+    report = investigate(run, step, args.window, args.show_output, args.tolerance)
     print(describe(report, run))
     seconds = time.perf_counter() - started
     print(f"\n{report['steps_replayed']} steps replayed in {seconds:.1f}s")
@@ -85,7 +85,7 @@ def cmd_at(args) -> None:
         batch, rng = run.inputs(step)
         return (yield Step(step, batch, rng, restore=state, probe=probe, breakpoint=args.pdb))
 
-    r = Replayer(run, run.segment(step), args.show_output or args.pdb)
+    r = Replayer(run, run.segment(step), args.show_output or args.pdb, args.tolerance)
     out = r.execute(program)
     print(f"step {step}: loss {_f(out.loss)} (recorded {_f(run.loss(step))})")
     print(f"gradient norm {_f(out.row['grad_norm'])}, learning rate {_f(out.row['lr'])}")
@@ -103,7 +103,7 @@ def cmd_at(args) -> None:
 def cmd_fork(args) -> None:
     run = _open(args)
     change = Change(args.lr, args.lr_scale, set(args.drop))
-    result = fork(run, args.step, args.steps, change, args.show_output)
+    result = fork(run, args.step, args.steps, change, args.show_output, args.tolerance)
     forks = run.dir / "forks"
     number = len(list(forks.glob("*.json"))) + 1
     write_json(forks / f"{number}.json", result)
@@ -124,12 +124,17 @@ def cmd_verify(args) -> None:
             continue
         if run.checkpoint_before(steps[0]) != steps[0]:
             raise RunError("the start of this recording was dropped to stay within budget_gb")
-        r = Replayer(run, segment, args.show_output)
+        r = Replayer(run, segment, args.show_output, args.tolerance)
         result = r.execute(lambda r, steps=steps: verify(r, steps))
-        print(
-            f"steps {steps[0]}-{steps[-1]}: {result['steps']} losses and {result['states']} "
-            f"training states are bit-identical ({result['seconds']:.1f}s)"
-        )
+        where = f"steps {steps[0]}-{steps[-1]}"
+        if r.drift:
+            print(f"{where}: {result['steps']} losses agree within {r.drift:.2g} relative")
+        else:
+            states = f" and {result['states']} training states" if result["states"] else ""
+            print(
+                f"{where}: {result['steps']} losses{states} are bit-identical "
+                f"({result['seconds']:.1f}s)"
+            )
 
 
 def cmd_ui(args) -> None:
@@ -162,6 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
                 "--trust-pickles",
                 action="store_true",
                 help="allow batches with custom classes; can execute code",
+            )
+            p.add_argument(
+                "--tolerance",
+                type=float,
+                default=0.0,
+                metavar="X",
+                help="relative difference in loss to accept from replay (default: 0)",
             )
             p.add_argument(
                 "--show-output",

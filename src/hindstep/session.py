@@ -57,7 +57,7 @@ class Meter:
 
     def saw_backward(self, loss: torch.Tensor) -> None:
         if loss.numel() == 1:
-            value = loss.detach()
+            value = loss.detach().clone()  # read later, when it may have been overwritten
             if self.scaler is not None:
                 value = value / self.scaler.get_scale()
             self.losses.append(value)
@@ -117,7 +117,7 @@ def log(**metrics: Any) -> None:
     """Record values for the current step. `loss` replaces the one seen by `backward()`."""
     if _meter is not None:
         for k, v in metrics.items():
-            _meter.metrics[k] = v.detach() if isinstance(v, torch.Tensor) else v
+            _meter.metrics[k] = v.detach().clone() if isinstance(v, torch.Tensor) else v
 
 
 def current_step() -> int | None:
@@ -181,7 +181,8 @@ class Recorder:
         self.trained = 0.0
         self.checkpoint_cost = 0.0
         self._open: tuple[Meter, float] | None = None
-        atexit.register(self.finish_step)
+        self._unread: tuple[Meter, float] | None = None
+        atexit.register(self.close)
         print(f"hindstep: recording to {self.writer.dir}", file=sys.stderr)
 
     def _checkpoint_due(self) -> bool:
@@ -204,11 +205,25 @@ class Recorder:
         meter, start = self._open
         self._open = None
         meter.__exit__()
-        row = meter.result()
+        # Reading a loss waits for the GPU to compute it. By the end of the next step it is usually
+        # there already, so read one step behind and let the two keep working in parallel.
+        self._write_end()
         seconds = time.perf_counter() - start
         self.trained += seconds
-        self.writer.end({**row, "seconds": round(seconds, 6)})
         self.step += 1
+        self._unread = (meter, seconds)
+        if all(x.device.type == "cpu" for x in meter.losses):
+            self._write_end()
+
+    def _write_end(self) -> None:
+        if self._unread is not None:
+            meter, seconds = self._unread
+            self._unread = None
+            self.writer.end({**meter.result(), "seconds": round(seconds, 6)})
+
+    def close(self) -> None:
+        self.finish_step()
+        self._write_end()
 
     def run(self, loader: Any, epochs: int, objects: dict, enumerated: bool) -> Iterator:
         segment = self.segments
@@ -216,26 +231,29 @@ class Recorder:
         tap = _tap(loader)
         first = True
         position = 0
-        for epoch in range(epochs):
-            sampler = getattr(loader, "sampler", None)
-            if epochs > 1 and hasattr(sampler, "set_epoch"):
-                sampler.set_epoch(epoch)
-            for batch in loader:
-                ids = tap.seen.popleft() if tap is not None and tap.seen else None
-                if ids is not None and len(ids) != st.batch_size(batch):
-                    ids = None
-                if first or self._checkpoint_due():
-                    self._checkpoint(objects, segment, pinned=first)
-                    first = False
-                self.writer.begin(self.step, segment, batch, st.get_rng(), ids)
-                meter = Meter(self.step, objects)
-                meter.__enter__()
-                self._open = (meter, time.perf_counter())
-                try:
-                    yield (position, batch) if enumerated else batch
-                finally:
-                    self.finish_step()
-                position += 1
+        try:
+            for epoch in range(epochs):
+                sampler = getattr(loader, "sampler", None)
+                if epochs > 1 and hasattr(sampler, "set_epoch"):
+                    sampler.set_epoch(epoch)
+                for batch in loader:
+                    ids = tap.seen.popleft() if tap is not None and tap.seen else None
+                    if ids is not None and len(ids) != st.batch_size(batch):
+                        ids = None
+                    if first or self._checkpoint_due():
+                        self._checkpoint(objects, segment, pinned=first)
+                        first = False
+                    self.writer.begin(self.step, segment, batch, st.get_rng(), ids)
+                    meter = Meter(self.step, objects)
+                    meter.__enter__()
+                    self._open = (meter, time.perf_counter())
+                    try:
+                        yield (position, batch) if enumerated else batch
+                    finally:
+                        self.finish_step()
+                    position += 1
+        finally:
+            self._write_end()
 
 
 def steps(

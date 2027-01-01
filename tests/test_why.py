@@ -91,3 +91,18 @@ def test_learning_rate_too_high_throughout(record):
 def test_healthy_step(record):
     run = record(script(data=""))
     assert investigate(run, 100)["verdict"] == "healthy"
+
+
+def test_inexact_replay_needs_a_tolerance(record):
+    from hindstep.replay import Drift
+
+    # Unseeded noise stands in for GPU kernels that round differently every time.
+    source = script(data="bad=300, scale=100.0").replace("load(data(", "plain(data(")
+    source = source.replace("square().mean()", "square().mean() * (1 + 1e-6 * noise())")
+    noise = "import os\nnoise = lambda: int.from_bytes(os.urandom(2), 'big') / 65536\n"
+    run = record(noise + source)
+    with pytest.raises(Drift, match="--tolerance"):
+        investigate(run, 20)
+    report = investigate(run, 20, tolerance=1e-2)
+    assert (report["culprit_step"], report["ids"]) == (18, [300])
+    assert 0 < report["drift"] < 1e-2

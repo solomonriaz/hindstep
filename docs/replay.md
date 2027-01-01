@@ -11,7 +11,10 @@ with `state_dict` and `load_state_dict` works.
 the step. Use `hindstep.steps(..., enumerate=True)` or `hindstep.current_step()`.
 
 **Nondeterministic operations.** Some GPU kernels give slightly different sums each time. Try
-`torch.use_deterministic_algorithms(True)` in the script.
+`torch.use_deterministic_algorithms(True)` in the script. If that does not help, `--tolerance 0.01`
+accepts losses within 1% of the recorded ones, and the report says how far off they were. On Apple
+GPUs (PyTorch 2.16, M4) the gradient of `nn.Embedding` is such an operation: it rounds differently on
+every call, with or without hindstep.
 
 **A changed script.** Replay runs the script as it is now. hindstep warns if it was edited.
 

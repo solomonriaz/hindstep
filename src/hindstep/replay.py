@@ -56,8 +56,10 @@ class _Finished(BaseException):
 
 
 class Replayer:
-    def __init__(self, run: Run, segment: int, show_output: bool = False):
+    def __init__(self, run: Run, segment: int, show_output: bool = False, tolerance: float = 0.0):
         self.run = run
+        self.tolerance = tolerance
+        self.drift = 0.0  # largest relative difference between a recorded and a replayed loss
         self.segment = segment
         self.show_output = show_output
         self.objects: dict[str, Any] = {}
@@ -72,6 +74,26 @@ class Replayer:
 
     def snapshot(self) -> dict:
         return st.capture(self.objects)
+
+    def matches(self, step: int, loss: float) -> bool:
+        """Whether a replayed loss agrees with the recorded one."""
+        recorded = self.run.loss(step)
+        if loss == recorded or (math.isnan(loss) and math.isnan(recorded)):
+            return True
+        if not (math.isfinite(loss) and math.isfinite(recorded)):
+            return False
+        off = abs(loss - recorded) / max(abs(recorded), 1e-12)
+        self.drift = max(self.drift, off)
+        return off <= self.tolerance
+
+    def drifted(self, step: int, loss: float) -> Drift:
+        recorded = self.run.loss(step)
+        return Drift(
+            f"replay drifted at step {step}: the recorded loss is {recorded!r}, replay gave "
+            f"{loss!r}. Something the loop uses was not passed to hindstep.steps, or an operation "
+            "is not deterministic here. If the difference is only rounding, allow it with "
+            "--tolerance 0.01 (see docs/replay.md)"
+        )
 
     # -- called by the script, through hindstep.steps -------------------------------------------
 
@@ -195,10 +217,6 @@ class Drift(RunError):
     pass
 
 
-def same(a: float, b: float) -> bool:
-    return a == b or (math.isnan(a) and math.isnan(b))
-
-
 def forward(
     r: Replayer, start: int, stop: int, snapshot: dict | None = None, check: bool = True
 ) -> Generator[Step, Outcome, dict]:
@@ -211,13 +229,8 @@ def forward(
         batch, rng = r.run.inputs(step)
         out = yield Step(step, batch, rng, restore=restore)
         restore = None
-        recorded = r.run.loss(step)
-        if check and not same(out.loss, recorded):
-            raise Drift(
-                f"replay drifted at step {step}: the recorded loss is {recorded!r}, replay gave "
-                f"{out.loss!r}. Something the loop uses was not passed to hindstep.steps, or an "
-                "operation is not deterministic (see docs/replay.md)"
-            )
+        if check and not r.matches(step, out.loss):
+            raise r.drifted(step, out.loss)
         if out.exited:
             raise RunError(f"the loop ended at step {step} during replay")
     return r.snapshot()
@@ -234,14 +247,14 @@ def verify(r: Replayer, steps: list[int], progress: Callable[[int], None] = lamb
         if step in digests and step != steps[0]:
             state = yield from forward(r, position, step, state)
             position = step
-            if st.digest(state) != digests[step]:
+            if r.tolerance == 0 and st.digest(state) != digests[step]:
                 raise Drift(f"losses match, but the training state differs at step {step}")
-            checked += 1
+            checked += r.tolerance == 0
             progress(step)
     last = steps[-1]
     state = yield from forward(r, position, last, state)
     batch, rng = r.run.inputs(last)
     out = yield Step(last, batch, rng, restore=state)
-    if not same(out.loss, r.run.loss(last)):
-        raise Drift(f"replay drifted at step {last}")
+    if not r.matches(last, out.loss):
+        raise r.drifted(last, out.loss)
     return {"steps": len(steps), "states": checked, "seconds": time.perf_counter() - started}

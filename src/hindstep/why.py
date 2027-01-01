@@ -140,15 +140,11 @@ class Investigation:
 
     def program(self) -> Generator:
         t = self.t
-        recorded = self.run.loss(t)
         start = self.run.checkpoint_before(t)
         state = yield from forward(self.r, start, t)
         out = yield from self.once(t, state)
-        if t in self.run.ends and self.run.ends[t].get("loss") is not None:
-            if not (out.loss == recorded or (math.isnan(out.loss) and math.isnan(recorded))):
-                raise RunError(
-                    f"step {t} does not reproduce: recorded loss {recorded!r}, replay {out.loss!r}"
-                )
+        if self.run.ends.get(t, {}).get("loss") is not None and not self.r.matches(t, out.loss):
+            raise self.r.drifted(t, out.loss)
         report = {
             "step": t,
             "loss": out.loss,
@@ -265,10 +261,13 @@ class Investigation:
         }
 
 
-def investigate(run: Run, step: int, window: int = 64, show_output: bool = False) -> dict:
-    r = Replayer(run, run.segment(step), show_output)
+def investigate(
+    run: Run, step: int, window: int = 64, show_output: bool = False, tolerance: float = 0.0
+) -> dict:
+    r = Replayer(run, run.segment(step), show_output, tolerance)
     report = r.execute(lambda r: Investigation(r, step, window).program())
     report["steps_replayed"] = r.executed
+    report["drift"] = r.drift
     return report
 
 
@@ -318,4 +317,8 @@ def describe(report: dict, run: Run) -> str:
         )
     else:
         lines.append(f"Inconclusive: {report['reason']}.")
+    if report.get("drift"):
+        lines.append(
+            f"Replay was not exact: losses differed by up to {report['drift']:.2g} (relative)."
+        )
     return "\n".join(lines)
