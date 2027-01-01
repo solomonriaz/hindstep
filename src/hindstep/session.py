@@ -24,6 +24,8 @@ _replayer: Any = None  # set by replay.Replayer while it runs a script
 _meter: Meter | None = None
 _plain_step: int | None = None  # the current step when recording is off
 
+READ_EVERY = 1.0  # seconds
+
 
 class Meter:
     """Observes one step of the loop body: its loss, gradient norm and logged metrics."""
@@ -181,7 +183,8 @@ class Recorder:
         self.trained = 0.0
         self.checkpoint_cost = 0.0
         self._open: tuple[Meter, float] | None = None
-        self._unread: tuple[Meter, float] | None = None
+        self._unread: list[tuple[Meter, float]] = []
+        self._last_read = time.perf_counter()
         atexit.register(self.close)
         print(f"hindstep: recording to {self.writer.dir}", file=sys.stderr)
 
@@ -205,25 +208,25 @@ class Recorder:
         meter, start = self._open
         self._open = None
         meter.__exit__()
-        # Reading a loss waits for the GPU to compute it. By the end of the next step it is usually
-        # there already, so read one step behind and let the two keep working in parallel.
-        self._write_end()
         seconds = time.perf_counter() - start
         self.trained += seconds
         self.step += 1
-        self._unread = (meter, seconds)
-        if all(x.device.type == "cpu" for x in meter.losses):
-            self._write_end()
+        self._unread.append((meter, seconds))
+        # Reading a loss makes the CPU wait until the GPU has nothing left to do. Values on a GPU
+        # are therefore read about once a second. A killed process loses the last of them.
+        on_cpu = all(x.device.type == "cpu" for x in meter.losses)
+        if on_cpu or time.perf_counter() - self._last_read > READ_EVERY:
+            self._write_ends()
 
-    def _write_end(self) -> None:
-        if self._unread is not None:
-            meter, seconds = self._unread
-            self._unread = None
+    def _write_ends(self) -> None:
+        while self._unread:
+            meter, seconds = self._unread.pop(0)
             self.writer.end({**meter.result(), "seconds": round(seconds, 6)})
+        self._last_read = time.perf_counter()
 
     def close(self) -> None:
         self.finish_step()
-        self._write_end()
+        self._write_ends()
 
     def run(self, loader: Any, epochs: int, objects: dict, enumerated: bool) -> Iterator:
         segment = self.segments
@@ -253,7 +256,7 @@ class Recorder:
                         self.finish_step()
                     position += 1
         finally:
-            self._write_end()
+            self._write_ends()
 
 
 def steps(
