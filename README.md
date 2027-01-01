@@ -97,13 +97,19 @@ more often.
 **Cost.** A 1.9M-parameter GPT on a 4-core CPU, 60 steps, three runs each
 ([`benchmarks/overhead.py`](benchmarks/overhead.py)): 11.5, 14.2 and 14.5 s without recording; 14.5,
 14.6 and 15.3 s with it. The medians differ by 3%, less than the noise between runs. The recording
-took 256 MB, nearly all of it checkpoints. `budget_gb` caps the size (10 by default).
+took 256 MB, nearly all of it checkpoints. `budget_gb` caps the size (10 by default). The same
+benchmark on an Apple M4 GPU was too noisy to show a difference: 5.7, 7.1 and 12.9 s without
+recording; 6.1, 6.6 and 8.8 s with it.
 
 ## Limits
 
 - **One process.** Distributed training is not recorded yet.
-- **Bit-identical replay needs the same machine and library versions.** It has been tested on CPU.
-  There is code for CUDA and Apple GPUs, but it has not been tested.
+- **Bit-identical replay needs the same machine and library versions**, and operations that are
+  deterministic. On CPU everything tested so far is. On an Apple M4 GPU a small convolutional network
+  is too, but the GPT example is not: the gradient of `nn.Embedding` rounds differently on every call
+  there. `--tolerance 0.01` accepts that; 100 replayed steps stayed within 2.1e-7 of the recorded
+  losses.
+- **CUDA is untested.** The code is there, but nobody has run it yet. Reports are welcome.
 - **State you do not mention is not restored**, such as a counter your loop keeps. `hindstep verify`
   and the check before every `why` exist to catch that. See [docs/replay.md](docs/replay.md).
 - **Batches are stored**, so recordings contain your training data.
