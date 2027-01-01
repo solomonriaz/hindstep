@@ -1,4 +1,7 @@
-"""Time a small GPT with and without recording, alternating so that drift cancels out."""
+"""Time a small GPT with and without recording, alternating so that drift cancels out.
+
+Arguments go to examples/tiny_gpt.py, e.g. `--device mps`.
+"""
 
 import json
 import os
@@ -20,14 +23,16 @@ def timed(self, *a, **k):
 torch.optim.AdamW.step = timed
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
-print("SECONDS", times[-1] - times[5])
+if "mps" in sys.argv: torch.mps.synchronize()
+if "cuda" in sys.argv: torch.cuda.synchronize()
+print("SECONDS", time.perf_counter() - times[5])
 """
 
 
 def measure(record: bool) -> tuple[float, float]:
     with tempfile.TemporaryDirectory() as tmp:
         out = subprocess.run(
-            [sys.executable, "-c", TIMER, str(SCRIPT), "--steps", str(STEPS)],
+            [sys.executable, "-c", TIMER, str(SCRIPT), "--steps", str(STEPS), *sys.argv[1:]],
             cwd=tmp, env={**os.environ, "HINDSTEP": "1" if record else "0"},
             capture_output=True, text=True, check=True,
         ).stdout  # fmt: skip
