@@ -41,16 +41,14 @@ GPU = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_av
 
 
 @pytest.mark.skipif(GPU is None or "CI" in os.environ, reason="needs a real GPU")
-@pytest.mark.parametrize(
-    "optimizer", ["SGD(model.parameters(), lr=0.01)", "AdamW(model.parameters())"]
-)
+@pytest.mark.parametrize("optimizer", ["SGD(net.parameters(), lr=0.01)", "AdamW(net.parameters())"])
 def test_replay_on_gpu(record, optimizer):
     run = record(f"""
     net = nn.Sequential(
         nn.Conv1d(1, 16, 3), nn.BatchNorm1d(16), nn.ReLU(), nn.Dropout(0.3), nn.Flatten(),
         nn.Linear(96, 1),
     ).to("{GPU}")
-    opt = torch.optim.{optimizer.replace("model", "net")}
+    opt = torch.optim.{optimizer}
     for x, y in hindstep.steps(load(data()), model=net, optimizer=opt, checkpoint_every=7):
         x, y = x.to("{GPU}"), y.to("{GPU}")
         loss = (net(x[:, None] + 0.1 * torch.randn_like(x[:, None])) - y).square().mean()
