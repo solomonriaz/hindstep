@@ -1,6 +1,8 @@
 import json
+import os
 
 import pytest
+import torch
 
 from hindstep.cli import main
 from hindstep.replay import Drift, Replayer, verify
@@ -32,6 +34,28 @@ def check(run, segment=0):
 def test_replay_is_bit_identical(record, optimizer):
     run = record(LOOP.format(optimizer=optimizer))
     assert len(run) == 40
+    assert check(run)["states"] == 5
+
+
+GPU = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else None
+
+
+@pytest.mark.skipif(GPU is None or "CI" in os.environ, reason="needs a real GPU")
+@pytest.mark.parametrize(
+    "optimizer", ["SGD(model.parameters(), lr=0.01)", "AdamW(model.parameters())"]
+)
+def test_replay_on_gpu(record, optimizer):
+    run = record(f"""
+    net = nn.Sequential(
+        nn.Conv1d(1, 16, 3), nn.BatchNorm1d(16), nn.ReLU(), nn.Dropout(0.3), nn.Flatten(),
+        nn.Linear(96, 1),
+    ).to("{GPU}")
+    opt = torch.optim.{optimizer.replace("model", "net")}
+    for x, y in hindstep.steps(load(data()), model=net, optimizer=opt, checkpoint_every=7):
+        x, y = x.to("{GPU}"), y.to("{GPU}")
+        loss = (net(x[:, None] + 0.1 * torch.randn_like(x[:, None])) - y).square().mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+    """)
     assert check(run)["states"] == 5
 
 
@@ -94,11 +118,10 @@ def test_worker_processes_report_dataset_indices(record):
     run = record("""
     model = nn.Linear(8, 1)
     ds = data()
-    for x, y in hindstep.steps(load(ds, num_workers=2), model=model):
-        (model(x) - y).square().mean().backward()
+    if __name__ == "__main__":  # macOS starts workers by importing the script
+        for x, y in hindstep.steps(load(ds, num_workers=2), model=model):
+            (model(x) - y).square().mean().backward()
     """)
-    import torch
-
     from hindstep import state
 
     ids = [i for b in run.begins.values() for i in b["ids"]]
@@ -167,16 +190,12 @@ def test_pdb_stops_in_the_loop_body(record, monkeypatch, capsys):
 
 def test_thread_setting_is_left_alone(record, monkeypatch):
     # torch.set_num_threads(torch.get_num_threads()) changes results on MKL builds.
-    import torch
-
     run = record(LOOP.format(optimizer="SGD(model.parameters(), lr=0.01)"))
     monkeypatch.setattr(torch, "set_num_threads", lambda n: pytest.fail("changed thread setting"))
     check(run)
 
 
 def test_recording_can_be_turned_off(tmp_path, monkeypatch):
-    import torch
-
     import hindstep
 
     monkeypatch.chdir(tmp_path)

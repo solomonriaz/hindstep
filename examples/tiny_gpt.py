@@ -17,6 +17,7 @@ p.add_argument("--layers", type=int, default=4)
 p.add_argument("--context", type=int, default=128)
 p.add_argument("--batch-size", type=int, default=32)
 p.add_argument("--lr", type=float, default=1e-3)
+p.add_argument("--device", default="cpu")
 args = p.parse_args()
 
 torch.manual_seed(0)
@@ -65,13 +66,14 @@ class GPT(nn.Module):
         return self.head(self.ln(self.blocks(self.tok(x) + self.pos)))
 
 
-model = GPT()
+model = GPT().to(args.device)
 opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
 loader = torch.utils.data.DataLoader(
     Chunks(), batch_size=args.batch_size, shuffle=True, drop_last=True
 )
 
 for x, y in hindstep.steps(loader, epochs=100, model=model, optimizer=opt):
+    x, y = x.to(args.device), y.to(args.device)
     loss = F.cross_entropy(model(x).flatten(0, 1), y.flatten())
     opt.zero_grad()
     loss.backward()
